@@ -1,0 +1,127 @@
+name: Build Water Monitor APK
+
+on:
+  push:
+    branches:
+      - "**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Find Water Monitor main.dart
+        shell: bash
+        run: |
+          set -e
+          SOURCE_FILE=""
+
+          while IFS= read -r -d '' file; do
+            if grep -qF "Water Monitor" "$file"; then
+              SOURCE_FILE="$file"
+              break
+            fi
+          done < <(
+            find . \
+              -type d \( -name .git -o -name .github -o -name build \) -prune \
+              -o -type f -name main.dart -print0
+          )
+
+          if [ -z "$SOURCE_FILE" ]; then
+            echo "::error::main.dart containing 'Water Monitor' was not found."
+            echo "Upload the complete Water Monitor main.dart to the repository."
+            exit 1
+          fi
+
+          cp "$SOURCE_FILE" /tmp/water_monitor_main.dart
+          echo "Found application: $SOURCE_FILE"
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter stable
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: latest
+          cache: true
+
+      - name: Create Flutter Android project
+        run: |
+          flutter create \
+            --platforms=android \
+            --project-name water_monitor \
+            .
+
+      - name: Install dependencies
+        run: flutter pub add http shared_preferences
+
+      - name: Restore Water Monitor application
+        run: |
+          cp /tmp/water_monitor_main.dart lib/main.dart
+          if ! grep -qF "Water Monitor" lib/main.dart; then
+            echo "::error::Water Monitor source restoration failed."
+            exit 1
+          fi
+
+      - name: Configure Android manifest
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+
+          path = "android/app/src/main/AndroidManifest.xml"
+          ET.register_namespace(
+              "android",
+              "http://schemas.android.com/apk/res/android"
+          )
+          android = "{http://schemas.android.com/apk/res/android}"
+
+          tree = ET.parse(path)
+          root = tree.getroot()
+          permission_name = "android.permission.INTERNET"
+
+          exists = any(
+              item.get(android + "name") == permission_name
+              for item in root.findall("uses-permission")
+          )
+
+          if not exists:
+              permission = ET.Element("uses-permission")
+              permission.set(android + "name", permission_name)
+              root.insert(0, permission)
+
+          application = root.find("application")
+          if application is None:
+              raise RuntimeError("Android application element not found")
+
+          application.set(android + "usesCleartextTraffic", "true")
+          application.set(android + "label", "Water Monitor")
+
+          tree.write(path, encoding="utf-8", xml_declaration=True)
+          print("Android manifest configured successfully.")
+          PY
+
+      - name: Build release APK
+        run: |
+          flutter pub get
+          flutter build apk --release
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Water-Monitor-APK
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 30
